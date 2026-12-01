@@ -78,6 +78,8 @@ CREATE INDEX IF NOT EXISTS idx_observed_card ON observed_sales (card_id, ended_a
 -- Plus haut prix observé de chaque carte parmi les ventes purgées (QUOTE_OBSERVED_KEEP_DAYS) : la défausse ne doit pas
 -- oublier qu'une carte s'est déjà vendue cher.
 CREATE TABLE IF NOT EXISTS observed_max (card_id TEXT PRIMARY KEY, price INTEGER NOT NULL);
+-- Enchères shiny finies à relire pour leur prix final (worker shiny, prix partagés) ; oubliées après SHINY_PENDING_DAYS.
+CREATE TABLE IF NOT EXISTS shiny_pending (auction_id TEXT PRIMARY KEY, card_id TEXT NOT NULL, end_at TEXT NOT NULL);
 -- Ce que Wikidata dit de l'article de chaque carte (étiquettes de thème, liens directs : src/core/wikidata.Claims) ;
 -- `rules` : version du format (une autre valeur : relu) ; `facts` NULL : pas d'élément Wikidata.
 CREATE TABLE IF NOT EXISTS card_facts (
@@ -138,6 +140,7 @@ REPAIRS = ["UPDATE bids SET amount = final_price WHERE status = 'won' AND dry_ru
            f"DELETE FROM observed_sales WHERE rarity <> 'L' AND ended_at < '{NON_L_PURGE_BEFORE}'"]
 # Ventes observées gardées N jours (estimations, ventes factices, commandes hours et gifs).
 QUOTE_OBSERVED_KEEP_DAYS = 60
+SHINY_PENDING_DAYS = 7
 # Une paire vendeur -> acheteur vue au moins autant de fois est suspecte (ventes factices entre comptes).
 WASH_PAIR_MIN = 2
 
@@ -809,12 +812,14 @@ class Database:
         les ~3 s) approche le prix final. Une enchère sans mise n'est pas une vente. `seen_gap` garde l'écart entre
         cette lecture et la fin, pour mesurer les prix notés trop tôt (voir HARVEST_DELAY du sniper)."""
         rows = await self._all("SELECT * FROM auctions_seen WHERE end_at < ?", (iso(before),))
-        done, sales = [], []
+        done, sales, shiny = [], [], []
         for r in rows:
             end, seen = parse_iso(r["end_at"]), parse_iso(r["seen_at"])
             if end is None or end >= before:
                 continue
             done.append((r["auction_id"],))
+            if r["is_shiny"]:  # quel que soit l'écart de lecture : le prix final sera relu sur le site
+                shiny.append((r["auction_id"], r["card_id"], iso(end)))
             if r["current_bid"] and seen and (end - seen).total_seconds() <= max_gap_seconds:
                 sales.append((r["auction_id"], r["card_id"], r["title"], r["rarity"], r["is_shiny"],
                               r["current_bid"], iso(end), r["seller_id"], r["bidder_id"], r["base_amount"],
@@ -823,8 +828,26 @@ class Database:
             "INSERT OR IGNORE INTO observed_sales (auction_id, card_id, title, rarity, is_shiny, price, ended_at, "
             "seller_id, buyer_id, base_amount, is_gif, seen_gap) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", sales)
         await self.db.executemany("DELETE FROM auctions_seen WHERE auction_id = ?", done)
+        await self.db.executemany("INSERT OR IGNORE INTO shiny_pending (auction_id, card_id, end_at) VALUES (?, ?, ?)", shiny)
+        await self.db.execute("DELETE FROM shiny_pending WHERE end_at < ?", (iso(before - timedelta(days=SHINY_PENDING_DAYS)),))
         await self.db.commit()
         return len(sales)
+
+    async def shiny_to_read(self, before: datetime, limit: int) -> list[aiosqlite.Row]:
+        """Enchères shiny finies avant `before`, les plus récentes d'abord."""
+        return await self._all("SELECT auction_id, card_id, end_at FROM shiny_pending WHERE end_at < ? "
+                               "ORDER BY end_at DESC LIMIT ?", (iso(before), limit))
+
+    async def shiny_done(self, auction_ids: list[str]) -> None:
+        await self.db.executemany("DELETE FROM shiny_pending WHERE auction_id = ?", [(i,) for i in auction_ids])
+        await self.db.commit()
+
+    async def shiny_backfill(self, now: datetime) -> None:
+        """Les ventes shiny déjà observées, à relire elles aussi (une fois ; les 7 derniers jours)."""
+        await self.db.execute("INSERT OR IGNORE INTO shiny_pending (auction_id, card_id, end_at) "
+                              "SELECT auction_id, card_id, ended_at FROM observed_sales WHERE is_shiny = 1 AND ended_at >= ?",
+                              (iso(now - timedelta(days=SHINY_PENDING_DAYS)),))
+        await self.db.commit()
 
     async def correct_observed_sale(self, auction_id: str, price: int, buyer_id: str | None) -> None:
         """Prix final et gagnant relus au règlement d'une de nos mises : ils remplacent la dernière lecture (une

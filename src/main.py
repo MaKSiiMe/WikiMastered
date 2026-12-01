@@ -68,6 +68,7 @@ from src.workers.collection import refresh as refresh_collection
 from src.workers.inventory_manager import InventoryManager
 from src.workers.inventory_manager import cli as inventory_cli
 from src.workers.profile_guard import ProfileGuard
+from src.workers.shiny import ShinySales
 from src.workers.trade_watch import TradeWatch
 from src.workers.value_scan import ValueScan
 from src.workers.wishes import WishWatch
@@ -678,6 +679,8 @@ async def run_bot(settings: Settings) -> None:
             workers.append(FavoriteWatch(ctx))
         if settings.friends_check_hours > 0:
             workers.append(FriendWatch(ctx))
+        if settings.sniper_enabled and ctx.api.shared and ctx.api.shared.enabled:
+            workers.append(ShinySales(ctx))
         if settings.guard_enabled and settings.supabase_anon_key:
             workers.insert(0, ProfileGuard(ctx))  # en premier : une sanction arrête le bot avant les autres
         elif settings.guard_enabled:

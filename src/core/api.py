@@ -157,6 +157,11 @@ class WikiMastersAPI:
         return AuctionDetail.model_validate(
             await self.client.get("auction_detail", urgent=urgent, auction_id=auction_id)).auction
 
+    async def ended_auction(self, auction_id: str) -> Auction:
+        """Fiche d'une enchère finie, après toutes les autres requêtes."""
+        return AuctionDetail.model_validate(
+            await self.client.get("auction_detail", background=True, auction_id=auction_id)).auction
+
     async def sales_summary(self, card_id: str, *, wait: bool = True, background: bool = False) -> SalesSummary:
         return SalesSummary.model_validate(await self.client.get("sales_summary", card_id=card_id, wait=wait,
                                                                  background=background))

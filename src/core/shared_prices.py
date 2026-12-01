@@ -102,6 +102,19 @@ class SharedPrices:
                 self._failed("dépôt", exc)
                 return
 
+    async def put_shiny(self, sales: list[dict[str, Any]]) -> bool:
+        """Dépose des ventes shiny réglées. False : à redéposer plus tard. Un échec ne coupe pas les prix partagés
+        (la route peut manquer sur un serveur pas encore à jour)."""
+        if not self._available():
+            return False
+        try:
+            resp = await self._http.post(f"{self._url}/v1/shiny", json={"items": sales}, headers=self._headers)
+            resp.raise_for_status()
+        except httpx.HTTPError as exc:
+            log.info("prix partagés : dépôt des ventes shiny impossible (%s)", exc)
+            return False
+        return True
+
     async def close(self) -> None:
         if self._flush_task and not self._flush_task.done():
             self._flush_task.cancel()
