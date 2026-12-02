@@ -8,7 +8,7 @@ import httpx
 from discord import app_commands
 import pytest
 
-from src import snipes
+from src import keeps, snipes
 from src.core.models import Auction
 from src.core import colors
 from src.roi import roi, roi_discord, roi_text
@@ -112,6 +112,25 @@ async def test_sniper_searches_and_bids_on_a_requested_card(tmp_path):
     assert await snipes.load(db) == {} and not sniper._snipes
     assert (await db.get_bid(bid["id"]))["closed"] == 1  # gardée, pas une position à revendre
     assert ("SUCCESS", "Carte demandée obtenue !") in notifier.sent
+    await db.close()
+
+
+@pytest.mark.asyncio
+async def test_snipe_of_several_copies_stops_at_quantity_or_budget(tmp_path):
+    client, notifier = make_client(tmp_path, lambda r: httpx.Response(404))
+    ctx = await make_context(tmp_path, client, notifier)
+    db = ctx.db
+    await snipes.add(db, "Ada", 1000, "L", quantity=0, budget=1800)
+    assert [k.label for k in await keeps.load(db)] == ["Ada (L)"]  # doublons ni vendus ni défaussés
+    first = await snipes.record_win(db, "ada", 900)
+    assert not first.done and first.ceiling == 900  # reste du budget
+    assert (await snipes.load(db))[first.key].got == 1
+    assert (await snipes.record_win(db, "Ada", 900)).done and await snipes.load(db) == {}
+
+    await snipes.add(db, "Bob", 500, quantity=2)
+    assert not (await snipes.record_win(db, "Bob", 100)).done
+    assert (await snipes.record_win(db, "Bob", 100)).done and await snipes.load(db) == {}
+    assert await snipes.record_win(db, "Bob", 100) is None
     await db.close()
 
 

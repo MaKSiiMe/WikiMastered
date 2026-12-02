@@ -50,7 +50,7 @@ from src.workers.wishes import REASON as WISH_REASON
 from src.workers.favorites import REASON as FAVORITE_REASON
 from src.snipes import Snipe
 from src.snipes import load as load_snipes
-from src.snipes import remove as remove_snipe
+from src.snipes import record_win as record_snipe
 from src.workers.base import Worker
 from src.workers.settle import nudge_settle
 from src.workers.collection import KV_KEY as COLLECTION_KV
@@ -896,7 +896,7 @@ class AuctionSniper(Worker):
                 or a.seconds_left(now) <= self.settings.sniper_min_seconds_left:
             return False
         if snipe := self._snipe_for(a):
-            return a.min_bid <= snipe.max_price
+            return a.min_bid <= snipe.ceiling
         if self._collection_wants(a):
             cap = self._fixed_collection_cap(a)
             return cap is None or a.min_bid <= cap
@@ -1046,7 +1046,7 @@ class AuctionSniper(Worker):
             if a.seconds_left(now) <= 0:
                 continue
             if snipe := self._snipe_for(a):
-                out.append((a, None if snipe.favorite else snipe.max_price,
+                out.append((a, None if snipe.favorite else snipe.ceiling,
                             "favori, à sa cote" if snipe.favorite else "souhaitée" if snipe.wish else "demandée"))
             elif self._collection_wants(a):
                 have = self._upgrade_from(a)
@@ -1503,7 +1503,7 @@ class AuctionSniper(Worker):
             return await self._favorite_cap(auction)
         if snipe is not None and snipe.wish:
             return await self._wish_cap(auction)
-        return snipe.max_price if snipe else await self._set_cap(auction)
+        return snipe.ceiling if snipe else await self._set_cap(auction)
 
     def is_manual_interest(self, auction: Auction) -> bool:
         """Carte que tu cherches toi-même (tu mises dessus) : le bot ne l'achète pas pour la revendre."""
@@ -2022,9 +2022,11 @@ class AuctionSniper(Worker):
             notify = self.notifier.info if simulated else self.notifier.success
             title = "Collection : carte obtenue (simulé)" if simulated else "Collection : carte obtenue !"
             if str(row["reason"]).startswith(SNIPE_REASON):  # demande remplie : plus de mise sur cette carte
-                await remove_snipe(self.db, row["title"])
+                asked = await record_snipe(self.db, row["title"], amount)
                 await self.reload_snipes()
                 title = "Carte demandée obtenue (simulé)" if simulated else "Carte demandée obtenue !"
+                if asked and asked.several:
+                    name += f" ({asked.progress}{', demande terminée' if asked.done else ''})"
             elif str(row["reason"]).startswith(WISH_REASON):  # plus de mise ; sort de ta liste au passage de « wishes »
                 if not simulated:
                     await wishes.record_win(self.db, row["title"], row["rarity"])

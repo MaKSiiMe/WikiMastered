@@ -44,12 +44,14 @@ Enchères du sniper et cartes que tu lui demandes.
 | Commande | Effet |
 |---|---|
 | `/sniper recap [heures]` | Récap des enchères misées |
-| `/sniper demander <titre> <prix_max> [rarete] [shiny]` | Demander une carte au sniper : mise au minimum jusqu'à `prix_max`, gardée, pas revendue. `shiny` : seulement un exemplaire shiny. Confirmée par un bouton |
+| `/sniper demander <titre> <prix_max> [rarete] [shiny] [nombre] [budget]` | Demander une carte au sniper : mise au minimum jusqu'à `prix_max`, gardée, pas revendue. `shiny` : seulement un exemplaire shiny. Confirmée par un bouton |
 | `/sniper demandes` | Voir les cartes demandées |
 | `/sniper annuler <titre>` | Ne plus demander une carte |
 | `/sniper opportunites` | Les ventes que le sniper surveille et son plafond pour chacune |
 
 Une carte demandée par `/sniper demander` est cherchée par son titre, comme une carte de collection, passe en priorité dans la fenêtre de mise et ignore `SNIPER_MAX_BID`. Gagnée, elle n'est plus demandée. Avec `SIMULATE=collection`, la mise est simulée.
+
+Plusieurs exemplaires : `nombre` (ou `0` pour tous, avec un `budget` obligatoire). La demande reste jusqu'au nombre voulu ou au budget dépensé, une vente à la fois (deux ventes qui finissent au même moment : une seule est misée). La carte est alors gardée, exemplaires déjà possédés compris ; `/cartes liberer` avant de la revendre. Chaque mise compte dans le quota de la vérification anti-bot.
 
 ### 🏷️ /vente
 
