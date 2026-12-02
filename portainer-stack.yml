@@ -3,7 +3,7 @@
 # par Portainer dans stack.env, lu ci-dessous. Guide : docs/INSTALLATION.md
 services:
   wikimastered:
-    image: ghcr.io/maksiime/wikimastered:sha-ed948cf
+    image: ghcr.io/maksiime/wikimastered:sha-54c6bb3
     container_name: wikimastered
     restart: unless-stopped
     env_file:
