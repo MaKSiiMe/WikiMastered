@@ -18,6 +18,7 @@ import asyncio
 import contextlib
 import json
 import logging
+import time
 from collections.abc import Awaitable, Callable
 from typing import Any
 
@@ -32,6 +33,10 @@ REFUSED_LIMIT = 3  # abonnements refusés d'affilée : temps réel coupé (le si
 
 Handler = Callable[[str, dict[str, Any]], None]  # (événement, payload) ; appelé dans la boucle, doit être rapide
 Connect = Callable[[str], Awaitable[Any]]  # ouvre la connexion (tests : une fausse)
+
+
+class TokenExpired(Exception):
+    """Abonnement refusé parce que le jeton de la session a expiré (réseau coupé trop longtemps) : on le renouvelle."""
 
 
 def topic(name: str) -> str:
@@ -84,10 +89,25 @@ class Realtime:
         session = self.client.auth_session()
         return str(session.data.get("access_token") or "") if session else ""
 
+    async def _renew_token(self, *, force: bool = False) -> None:
+        """Renouvelle la session si son jeton est expiré (ou refusé comme tel) : après une coupure réseau, plus aucune
+        requête du bot ne l'a renouvelée et l'ancien jeton serait refusé à chaque reconnexion."""
+        refresh = getattr(self.client, "refresh_session", None)
+        session = self.client.auth_session()
+        expires = getattr(session, "expires_at", None)
+        if refresh is None or session is None or not (force or (expires is not None and expires - time.time() < 60)):
+            return
+        try:
+            await refresh()
+        except Exception as exc:  # noqa: BLE001 - réseau encore coupé : nouvel essai à la prochaine connexion
+            log.info("temps réel : jeton non renouvelé (%s)", type(exc).__name__)
+
     async def run(self) -> None:
         """Connexion tenue tant que le bot tourne ; refermée et rouverte après une coupure."""
-        failures = 0
+        failures, force_renew = 0, False
         while not self.disabled:
+            await self._renew_token(force=force_renew)
+            force_renew = False
             url = self._url()
             if url is None:
                 await asyncio.sleep(30)
@@ -110,12 +130,14 @@ class Realtime:
                     await self._join(name)
                 await self._receive()
             except Exception as exc:  # noqa: BLE001 - connexion perdue : rouverte
+                force_renew = isinstance(exc, TokenExpired)
                 log.info("temps réel : connexion perdue (%s)", type(exc).__name__)
             finally:
                 beats.cancel()
                 self.connected, self._ws = False, None
                 await asyncio.sleep(RECONNECT_DELAYS[0])
         log.warning("temps réel coupé : %s", self.disabled)
+        await asyncio.Event().wait()  # coupé pour de bon : rester là, sinon le superviseur relance en boucle pour rien
 
     async def _receive(self) -> None:
         while True:
@@ -130,6 +152,9 @@ class Realtime:
             if payload.get("status") == "ok":
                 self._joined.add(name)
                 self._refused = 0
+            elif "expired" in json.dumps(payload.get("response")).lower():
+                log.info("temps réel : jeton expiré, session à renouveler")
+                raise TokenExpired(name)  # pas un refus du site : _receive remonte, run renouvelle et se reconnecte
             else:
                 self._refused += 1
                 log.info("temps réel : abonnement à %s refusé (%s)", name, json.dumps(payload.get("response"))[:200])
