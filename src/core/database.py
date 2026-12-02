@@ -94,6 +94,7 @@ CREATE TABLE IF NOT EXISTS wikidata_parents (
 
 # Colonnes ajoutées après la première version : migrées au démarrage sur une base existante.
 MIGRATIONS: list[tuple[str, str, str]] = [
+    ("shiny_pending", "next_at", "TEXT"),  # relecture repoussée (enchère pas encore réglée)
     ("bids", "closed", "INTEGER NOT NULL DEFAULT 0"),
     ("bids", "sale_price", "INTEGER"),
     ("bids", "sold_at", "TEXT"),
@@ -141,6 +142,7 @@ REPAIRS = ["UPDATE bids SET amount = final_price WHERE status = 'won' AND dry_ru
 # Ventes observées gardées N jours (estimations, ventes factices, commandes hours et gifs).
 QUOTE_OBSERVED_KEEP_DAYS = 60
 SHINY_PENDING_DAYS = 7
+SHINY_BACKFILL_KEY = "shiny_backfilled"
 # Une paire vendeur -> acheteur vue au moins autant de fois est suspecte (ventes factices entre comptes).
 WASH_PAIR_MIN = 2
 
@@ -833,10 +835,17 @@ class Database:
         await self.db.commit()
         return len(sales)
 
-    async def shiny_to_read(self, before: datetime, limit: int) -> list[aiosqlite.Row]:
-        """Enchères shiny finies avant `before`, les plus récentes d'abord."""
+    async def shiny_to_read(self, before: datetime, limit: int, now: datetime | None = None) -> list[aiosqlite.Row]:
+        """Enchères shiny finies avant `before` et pas repoussées au-delà de `now`, les plus récentes d'abord."""
         return await self._all("SELECT auction_id, card_id, end_at FROM shiny_pending WHERE end_at < ? "
-                               "ORDER BY end_at DESC LIMIT ?", (iso(before), limit))
+                               "AND (next_at IS NULL OR next_at <= ?) ORDER BY end_at DESC LIMIT ?",
+                               (iso(before), iso(now or utcnow()), limit))
+
+    async def shiny_later(self, waits: list[tuple[str, datetime]]) -> None:
+        """Enchères à ne pas relire avant l'heure donnée : elles laissent la place aux suivantes."""
+        await self.db.executemany("UPDATE shiny_pending SET next_at = ? WHERE auction_id = ?",
+                                  [(iso(at), i) for i, at in waits])
+        await self.db.commit()
 
     async def shiny_done(self, auction_ids: list[str]) -> None:
         await self.db.executemany("DELETE FROM shiny_pending WHERE auction_id = ?", [(i,) for i in auction_ids])
@@ -844,10 +853,12 @@ class Database:
 
     async def shiny_backfill(self, now: datetime) -> None:
         """Les ventes shiny déjà observées, à relire elles aussi (une fois ; les 7 derniers jours)."""
+        if await self.kv_get(SHINY_BACKFILL_KEY):
+            return  # sinon chaque redémarrage remettait en file les ventes déjà déposées
         await self.db.execute("INSERT OR IGNORE INTO shiny_pending (auction_id, card_id, end_at) "
                               "SELECT auction_id, card_id, ended_at FROM observed_sales WHERE is_shiny = 1 AND ended_at >= ?",
                               (iso(now - timedelta(days=SHINY_PENDING_DAYS)),))
-        await self.db.commit()
+        await self.kv_set(SHINY_BACKFILL_KEY, iso(now))
 
     async def correct_observed_sale(self, auction_id: str, price: int, buyer_id: str | None) -> None:
         """Prix final et gagnant relus au règlement d'une de nos mises : ils remplacent la dernière lecture (une
