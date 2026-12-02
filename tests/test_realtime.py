@@ -77,6 +77,39 @@ async def test_private_channels_are_joined_and_broadcasts_delivered(monkeypatch)
 
 
 @pytest.mark.asyncio
+async def test_expired_token_renews_the_session_and_reconnects_without_switching_off(monkeypatch):
+    monkeypatch.setattr(rt_module, "RECONNECT_DELAYS", (0,))
+    sockets = [FakeSocket(), FakeSocket()]
+    token = {"value": "old"}
+    renewed = []
+
+    async def connect(_url):
+        return sockets[len(renewed)] if renewed else sockets[0]
+
+    client = fake_client(token)
+
+    async def refresh_session():
+        renewed.append(1)
+        token["value"] = "new"
+        return True
+
+    client.refresh_session = refresh_session
+    realtime = Realtime(client, connect=connect)
+    realtime.subscribe("notifications:u", lambda e, p: None)
+    task = asyncio.create_task(realtime.run())
+    await settle_loop()
+    for _ in range(4):  # plus que REFUSED_LIMIT : un jeton expiré ne coupe pas le temps réel
+        sockets[0].push({"topic": "realtime:notifications:u", "event": "phx_reply", "payload": {
+            "status": "error", "response": {"reason": "InvalidJWTToken: Token has expired 301 seconds ago"}}})
+        await settle_loop()
+    assert not realtime.disabled
+    assert renewed
+    joins = [m for m in sockets[1].sent if m["event"] == "phx_join"]
+    assert joins and joins[0]["payload"]["access_token"] == "new"
+    task.cancel()
+
+
+@pytest.mark.asyncio
 async def test_refused_subscriptions_switch_realtime_off():
     socket = FakeSocket()
 
