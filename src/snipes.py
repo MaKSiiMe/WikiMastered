@@ -4,12 +4,16 @@ Chaque demande = un titre exact, une mise maximale et, au choix, une rareté et 
 Le sniper cherche la carte par son titre (comme un jour manquant), la relit en priorité dans sa fenêtre de mise et
 mise le minimum, jusqu'à la mise maximale. Une carte gagnée est gardée (pas revendue) et la demande est
 retirée ; /sniper annuler la retire avant.
+
+Plusieurs exemplaires (`quantity`, 0 = tous) : la demande reste jusqu'au nombre voulu ou au budget total dépensé,
+une vente à la fois ; la carte est aussi gardée (src/keeps.py) pour que les doublons ne soient ni vendus ni défaussés.
 """
 
 from __future__ import annotations
 
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 
+from src import keeps
 from src.config import RARITY_RANK
 from src.core.database import Database
 from src.core.models import Auction
@@ -35,6 +39,32 @@ class Snipe:
     # Carte favorite à monter en rareté (src/workers/favorites.py), jamais gardée non plus : plafond = sa cote seule
     # (`max_price` 0), jamais une vente shiny ; `above` comme pour une carte souhaitée.
     favorite: bool = False
+    quantity: int = 1  # exemplaires voulus (0 : tous, jusqu'au budget)
+    budget: int = 0  # total à dépenser sur la demande (0 : pas de limite)
+    got: int = 0
+    spent: int = 0
+
+    @property
+    def ceiling(self) -> int:
+        """Mise maximale de la prochaine vente : jamais au-delà de ce qui reste du budget."""
+        return min(self.max_price, max(0, self.budget - self.spent)) if self.budget else self.max_price
+
+    @property
+    def done(self) -> bool:
+        return bool((self.quantity and self.got >= self.quantity) or (self.budget and self.spent >= self.budget))
+
+    @property
+    def several(self) -> bool:
+        return self.quantity != 1
+
+    @property
+    def progress(self) -> str:
+        """Avancement d'une demande de plusieurs exemplaires (vide pour un seul)."""
+        if not self.several:
+            return ""
+        count = f"{self.got}/{self.quantity}" if self.quantity else f"{self.got}"
+        money = f"{self.spent:,}" + (f"/{self.budget:,}" if self.budget else "")
+        return f"{count} acheté(s), " + f"{money} WB".replace(",", "\u202f")
 
     @property
     def key(self) -> str:
@@ -62,11 +92,30 @@ async def _save(db: Database, snipes: dict[str, Snipe]) -> None:
                              for s in sorted(snipes.values(), key=lambda s: s.added_at)])
 
 
-async def add(db: Database, title: str, max_price: int, rarity: str = "", shiny: bool = False) -> Snipe:
+async def add(db: Database, title: str, max_price: int, rarity: str = "", shiny: bool = False, quantity: int = 1,
+              budget: int = 0) -> Snipe:
     """Ajoute (ou remplace) la demande de cette carte."""
     snipes = await load(db)
-    snipe = Snipe(title.strip(), max_price, rarity.upper(), utcnow().isoformat(), shiny)
+    snipe = Snipe(title.strip(), max_price, rarity.upper(), utcnow().isoformat(), shiny, quantity=quantity,
+                  budget=budget)
+    if snipe.several:
+        await keeps.add(db, snipe.title, snipe.rarity)
     snipes[snipe.key] = snipe
+    await _save(db, snipes)
+    return snipe
+
+
+async def record_win(db: Database, title: str, price: int) -> Snipe | None:
+    """Compte un exemplaire obtenu ; retire la demande remplie. Renvoie la demande à jour (None : annulée entre-temps)."""
+    snipes = await load(db)
+    key = collection_key(title)
+    if key not in snipes:
+        return None
+    snipe = replace(snipes[key], got=snipes[key].got + 1, spent=snipes[key].spent + price)
+    if snipe.done:
+        del snipes[key]
+    else:
+        snipes[key] = snipe
     await _save(db, snipes)
     return snipe
 

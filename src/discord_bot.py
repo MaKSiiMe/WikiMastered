@@ -327,7 +327,8 @@ def add_groups(embed: discord.Embed, groups: dict[str, list[str]]) -> None:
 def snipes_text(found: dict[str, snipes.Snipe]) -> str:
     if not found:
         return "Aucune carte demandée."
-    return "\n".join(f"• **{s.label}** · depuis le {paris(s.added_at)}" for s in found.values())
+    return "\n".join(f"• **{s.label}** · depuis le {paris(s.added_at)}" + (f" · {s.progress}" if s.several else "")
+                     for s in found.values())
 
 
 class Confirm(discord.ui.View):
@@ -790,11 +791,19 @@ def build_client(ctx: Context, workers: list[Worker], cli: ModuleType,
     @G["sniper"].command(name="demander", description="Demander une carte au sniper : il la mise jusqu'à ta mise maximale")
     @app_commands.describe(titre="titre exact de la carte", prix_max="mise maximale en WB",
                            rarete="une seule rareté (toutes par défaut)",
-                           shiny="shiny seulement (non par défaut : shiny ou non)")
+                           shiny="shiny seulement (non par défaut : shiny ou non)",
+                           nombre="exemplaires voulus (1 par défaut ; 0 : tous, avec un budget)",
+                           budget="total à dépenser en WB (obligatoire si nombre = 0)")
     @app_commands.autocomplete(titre=title_choices)
     @app_commands.choices(rarete=[app_commands.Choice(name=r, value=r) for r in RARITIES])
     async def snipe(interaction: discord.Interaction, titre: str, prix_max: app_commands.Range[int, 1, 100_000],
-                    rarete: app_commands.Choice[str] | None = None, shiny: bool = False) -> None:
+                    rarete: app_commands.Choice[str] | None = None, shiny: bool = False,
+                    nombre: app_commands.Range[int, 0, 100] = 1,
+                    budget: app_commands.Range[int, 0, 1_000_000] = 0) -> None:
+        if nombre == 0 and not budget:
+            await interaction.response.send_message("⚠️ Pour acheter tous les exemplaires (nombre 0), donne un budget.",
+                                                    ephemeral=True)
+            return
         rarity = rarete.value if rarete else ""
         notes = []
         if titre.casefold() not in {t.casefold() for t in await ctx.db.known_titles(titre, limit=200)}:
@@ -803,10 +812,17 @@ def build_client(ctx: Context, workers: list[Worker], cli: ModuleType,
             notes.append("⚠️ Sniper désactivé (SNIPER_ENABLED) : rien ne sera misé.")
         elif not s.is_live("collection_bid"):
             notes.append("ℹ️ Mises de collection simulées (DRY_RUN / SIMULATE) : la mise sera simulée.")
-        label = snipes.Snipe(titre, prix_max, rarity, shiny=shiny).label
+        asked = snipes.Snipe(titre, prix_max, rarity, shiny=shiny, quantity=nombre, budget=budget)
+        label = asked.label
+        outcome = "Gagnée, elle est gardée, pas revendue."
+        if asked.several:
+            outcome = (f"{'Tous les exemplaires' if not nombre else f'{nombre} exemplaires'}, une vente à la fois"
+                       + (f", **{wb(budget)} WB** au total au plus" if budget else "")
+                       + ". La carte est gardée (ni vendue ni défaussée, y compris tes exemplaires actuels) : "
+                         "/cartes liberer pour la revendre. Chaque mise compte dans le quota de la vérification.")
         embed = discord.Embed(title=f"🎯 Demander {label} ?", color=ORANGE if notes else COLOR,
                               description="\n".join([f"Le sniper la mise au minimum, jusqu'à **{wb(prix_max)} WB**. "
-                                                     "Gagnée, elle est gardée, pas revendue.", *notes]))
+                                                     + outcome, *notes]))
         await interaction.response.defer()
         from src.discord_cards import card_image  # même module chargé par build_client
         if image := await card_image(ctx, titre):
@@ -819,7 +835,7 @@ def build_client(ctx: Context, workers: list[Worker], cli: ModuleType,
             embed.color = GREY
             await interaction.edit_original_response(embed=embed, view=None)
             return
-        added = await snipes.add(ctx.db, titre, prix_max, rarity, shiny)
+        added = await snipes.add(ctx.db, titre, prix_max, rarity, shiny, nombre, budget)
         if sniper is not None:
             await sniper.reload_snipes()
         log.info("Discord : carte demandée %s", added.label)
