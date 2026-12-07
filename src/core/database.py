@@ -21,6 +21,8 @@ PRAGMA journal_mode=WAL;
 -- Sans risque en WAL : plus d'écriture forcée sur disque à chaque commit (une coupure de courant peut perdre les
 -- dernières transactions, jamais abîmer la base).
 PRAGMA synchronous=NORMAL;
+-- Le WAL redescend à 64 Mo après un checkpoint au lieu de rester à son plus haut (100 Mo le 07/12, gardés en cache).
+PRAGMA journal_size_limit=67108864;
 
 CREATE TABLE IF NOT EXISTS kv (
     key TEXT PRIMARY KEY, value TEXT NOT NULL, updated_at TEXT NOT NULL

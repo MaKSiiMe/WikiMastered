@@ -219,3 +219,32 @@ def test_a_backup_missed_while_the_bot_was_stopped_is_detected():
     assert not backup.missed(today, at, now)
     assert not backup.missed(yesterday, at, datetime(2026, 12, 2, 3, 0, tzinfo=PARIS))  # pas encore l'heure
     assert backup.missed({}, at, now) and backup.missed(None, at, now)  # jamais faite
+
+
+def test_a_backup_finishes_while_the_bot_keeps_writing(tmp_path, monkeypatch):
+    """02-07/12 : 53 s à 1064 s pour la même base. Chaque écriture du bot entre deux paquets faisait repartir la
+    copie du début ; depuis un instantané, elle avance sans recommencer. Ici, le bot écrit entre chaque paquet."""
+    source, target = tmp_path / "wikimastered.db", tmp_path / "backups"
+    make_db(source, rows=20000)
+    monkeypatch.setattr(backup, "PAGES_PER_STEP", 5)
+    pages = sqlite3.connect(source).execute("PRAGMA page_count").fetchone()[0]
+    live = sqlite3.connect(source, timeout=5)  # la connexion du bot
+    steps, real_check = [0], backup._check
+
+    def bot_writes_between_steps(abort):
+        steps[0] += 1
+        if steps[0] > 2 * pages // 5 + 10:  # la copie recommence sans fin : on l'arrête
+            raise backup.Aborted("copie repartie du début")
+        live.execute("INSERT INTO sales (title, price) VALUES ('pendant', 1)")  # jamais bloqué
+        live.commit()
+        real_check(abort)
+
+    monkeypatch.setattr(backup, "_check", bot_writes_between_steps)
+    result = backup.backup_sync(source, target, keep=3)
+    live.close()
+    restored = tmp_path / "restored.db"
+    restored.write_bytes(gzip.decompress(result.path.read_bytes()))
+    conn = sqlite3.connect(restored)
+    assert conn.execute("PRAGMA integrity_check").fetchone()[0] == "ok"
+    assert conn.execute("SELECT COUNT(*) FROM sales").fetchone()[0] == 20000  # la base au début de la copie
+    conn.close()
