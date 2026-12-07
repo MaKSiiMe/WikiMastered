@@ -3,8 +3,10 @@
 Toute la mémoire du bot tient dans data/wikimastered.db (≈ 180 Mo le 27/10) : ventes observées, cotes, positions,
 réglages changés sur Discord. Perdue, le sniper n'estime plus rien pendant des jours.
 
-- Copie à chaud par l'API de sauvegarde de SQLite, dans un fil à part et par petits paquets de pages : les écritures
-  du bot continuent, la copie est cohérente.
+- Copie à chaud par l'API de sauvegarde de SQLite, dans un fil à part et par petits paquets de pages, depuis un
+  instantané de lecture gardé ouvert (WAL) : les écritures du bot continuent, la copie est cohérente. Sans
+  l'instantané, chaque écriture du bot entre deux paquets faisait repartir la copie du début (53 s à 1064 s pour
+  une base de 386 Mo du 02 au 07/12).
 - La copie est vérifiée (PRAGMA quick_check) avant d'être gardée : une sauvegarde abîmée ne remplace rien.
 - Compressée (gzip, ≈ ÷ 4) dans BACKUP_DIR (un volume à part : le volume des données peut être perdu sans elle),
   nommée wikimastered-AAAA-MM-JJ-HHMM.db.gz ; les BACKUP_KEEP_COUNT plus récentes sont gardées.
@@ -65,8 +67,12 @@ def _check(abort: threading.Event | None) -> None:
 
 def _copy(source: Path, target: Path, abort: threading.Event | None = None) -> None:
     """Copie cohérente d'une base en cours d'écriture, vérifiée ; s'arrête entre deux paquets si `abort` est levé."""
-    src = sqlite3.connect(source, timeout=30)
+    src = sqlite3.connect(source, timeout=30, isolation_level=None)
     try:
+        # Instantané figé jusqu'à la fin de la copie : en WAL, il ne bloque pas les écritures du bot, et la copie ne
+        # voit plus de « base modifiée » qui la ferait repartir du début.
+        src.execute("BEGIN")
+        src.execute("SELECT 1 FROM sqlite_master LIMIT 1").fetchone()
         dst = sqlite3.connect(target)
         try:
             src.backup(dst, pages=PAGES_PER_STEP, sleep=PAUSE_SECONDS, progress=lambda *_: _check(abort))
