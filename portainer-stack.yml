@@ -23,7 +23,8 @@ services:
       # Sauvegardes de la base : un volume à part, pour qu'elles survivent à la perte du volume des données.
       - wikimastered_backups:/app/backups
     stop_grace_period: 20s
-    mem_limit: 640m
+    mem_limit: 768m
+    memswap_limit: 768m  # égale à mem_limit : pas de swap, la mémoire reste en RAM
     logging:
       driver: json-file
       options:

@@ -12,7 +12,8 @@ services:
       - ./backups:/app/backups      # sauvegardes quotidiennes de la base (src/backup.py)
       - ./config:/app/config:ro     # endpoints.yaml (+ endpoints.local.yaml)
     stop_grace_period: 20s
-    mem_limit: 640m
+    mem_limit: 768m
+    memswap_limit: 768m  # égale à mem_limit : pas de swap, la mémoire reste en RAM
     logging:
       driver: json-file
       options:
