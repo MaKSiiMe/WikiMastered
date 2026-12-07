@@ -226,7 +226,7 @@ Pour le relancer malgré tout : `rm data/HALT` dans la console du conteneur, pui
 
 Chaque nuit à 04:30 (`BACKUP_TIME`), le bot copie la base à chaud, vérifie la copie, la compresse et garde les 7 plus récentes (`BACKUP_KEEP_COUNT`), dans un dossier séparé des données. `/bot sauvegarde` sur Discord en fait une tout de suite, et `/bot etat` montre la dernière.
 
-Une sauvegarde ratée est signalée sur Discord (« Sauvegarde impossible ») et ne laisse aucun fichier. Si le bot est arrêté pendant la copie (un redéploiement vers 04:30, par exemple), la copie s'arrête et efface ses fichiers. Si des restes subsistent quand même (`.db.tmp`, `.db.tmp-journal`, `.db.gz.part`, après un arrêt forcé ou une coupure), le bot les efface au démarrage, le signale (« Sauvegarde interrompue ») et refait la sauvegarde tout de suite.
+Une sauvegarde ratée est signalée sur Discord (« Sauvegarde impossible ») et ne laisse aucun fichier. Si le bot est arrêté pendant la copie (un redéploiement vers 04:30, par exemple), la copie s'arrête et efface ses fichiers ; au démarrage suivant, une sauvegarde manquée (la dernière date d'avant le dernier `BACKUP_TIME`) est refaite tout de suite. Si des restes subsistent quand même (`.db.tmp`, `.db.tmp-journal`, `.db.gz.part`, après un arrêt forcé ou une coupure), le bot les efface au démarrage, le signale (« Sauvegarde interrompue ») et refait la sauvegarde tout de suite.
 
 Elles restent sur la même machine. Pour en garder une ailleurs : `docker cp wikimastered:/app/backups/<archive> .`
 

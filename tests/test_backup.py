@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import gzip
 import sqlite3
+from datetime import datetime
 from pathlib import Path
 
 import httpx
@@ -202,3 +203,19 @@ async def test_stopping_the_bot_during_a_backup_stops_the_copy_and_cleans_up(tmp
     assert finished.is_set()  # le fil s'est arrêté avant que run_backup ne rende la main
     assert not list((tmp_path / "sauvegardes").iterdir())
     await ctx.db.close()
+
+
+def test_a_backup_missed_while_the_bot_was_stopped_is_detected():
+    """Redéploiement à 04:33 : la copie s'arrête proprement (aucun reste), mais celle du jour est à refaire."""
+    from datetime import time
+
+    from src.core.timeutils import PARIS
+
+    at = time(4, 30)
+    now = datetime(2026, 12, 2, 4, 40, tzinfo=PARIS)
+    yesterday = {"at": datetime(2026, 12, 1, 4, 56, tzinfo=PARIS).isoformat()}
+    today = {"at": datetime(2026, 12, 2, 4, 37, tzinfo=PARIS).isoformat()}
+    assert backup.missed(yesterday, at, now)
+    assert not backup.missed(today, at, now)
+    assert not backup.missed(yesterday, at, datetime(2026, 12, 2, 3, 0, tzinfo=PARIS))  # pas encore l'heure
+    assert backup.missed({}, at, now) and backup.missed(None, at, now)  # jamais faite

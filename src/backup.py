@@ -25,10 +25,10 @@ import shutil
 import sqlite3
 import threading
 from dataclasses import dataclass
-from datetime import datetime, timedelta
+from datetime import datetime, time, timedelta
 from pathlib import Path
 
-from src.core.timeutils import next_local, now_local, sleep_until, utcnow
+from src.core.timeutils import local_dt, next_local, now_local, sleep_until, utcnow
 from src.workers.base import Context
 
 log = logging.getLogger(__name__)
@@ -178,12 +178,25 @@ async def backup_loop(ctx: Context) -> None:
     """Chaque jour à BACKUP_TIME : purge des vieilles ventes observées, puis sauvegarde ; un échec prévient une fois
     par jour, jamais le bot."""
     ctx.last_backup = await ctx.db.kv_get(KV_KEY, {})
-    if await recover_interrupted(ctx):
+    interrupted = await recover_interrupted(ctx)
+    if interrupted or missed(ctx.last_backup, ctx.settings.backup_time):
+        if not interrupted and ctx.settings.backup_enabled:
+            log.info("sauvegarde de %s manquée (bot arrêté à ce moment-là) : refaite maintenant",
+                     ctx.settings.backup_time.strftime("%H:%M"))
         await backup_now(ctx)
     while True:
         await sleep_until(next_local(ctx.settings.backup_time))
         await purge_observed(ctx)
         await backup_now(ctx)
+
+
+def missed(last: dict | None, at: time, now: datetime | None = None) -> bool:
+    """La dernière sauvegarde date d'avant le dernier passage de BACKUP_TIME : le bot était arrêté à ce moment-là
+    (redéploiement pendant la sauvegarde, arrêtée proprement sans laisser de fichiers) ou n'en a jamais fait."""
+    now = now or now_local()
+    slot = next_local(at, now)
+    slot = local_dt(slot.date() - timedelta(days=1), at)  # le dernier passage, déjà écoulé
+    return not last or datetime.fromisoformat(last["at"]) < slot
 
 
 async def recover_interrupted(ctx: Context) -> bool:
