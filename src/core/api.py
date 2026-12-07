@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
+import time
 from collections.abc import AsyncIterator
 from typing import Any
 
@@ -16,7 +18,10 @@ from src.core.shared_prices import SharedPrices
 log = logging.getLogger(__name__)
 
 COLLECTION_PAGE_SIZE = 50
-MAX_COLLECTION_PAGES = 2000  # garde-fou : 100 000 exemplaires (le compte en avait 20 000 le 28/11)
+MAX_COLLECTION_PAGES = 1000  # garde-fou : 50 000 exemplaires (26 500 le 07/12) ; au-delà, « Collection tronquée »
+# Une lecture de toute la collection (≈ 530 pages, ≈ 70 Mio en mémoire le 07/12) sert aux workers qui la demandent
+# dans les minutes qui suivent, au lieu d'être refaite (et gardée deux fois en mémoire en même temps).
+FULL_COLLECTION_REUSE_SECONDS = 300
 BULK_DISCARD_MAX = 50
 
 
@@ -24,6 +29,9 @@ class WikiMastersAPI:
     def __init__(self, client: WikiMastersClient, shared: SharedPrices | None = None):
         self.client = client
         self.shared = shared  # cache de prix partagé (core/shared_prices.py), facultatif
+        self._full_lock = asyncio.Lock()  # une seule lecture de toute la collection à la fois
+        # Dernière lecture de toute la collection : (fin, en monotonic ; écritures du bot à son début ; exemplaires).
+        self._full: tuple[float, int, list[OwnedCard]] | None = None
 
     @property
     def user_id(self) -> str | None:
@@ -53,7 +61,7 @@ class WikiMastersAPI:
         for page in range(MAX_COLLECTION_PAGES):
             result = await self.collection_page(page, q=q, background=background)
             raw_count = len(result.collection)
-            for row in result.rows():
+            for row in result.own_rows():
                 if row.id in seen:
                     repeated += 1
                     continue
@@ -67,7 +75,26 @@ class WikiMastersAPI:
             log.info("collection modifiée pendant la lecture : %d exemplaire(s) revu(s) ignoré(s)", repeated)
 
     async def load_collection(self, q: str = "", background: bool = False) -> list[OwnedCard]:
-        return [row async for row in self.iter_collection(q, background)]
+        """Toute la collection (ou la recherche `q`). Sans `q` : une seule lecture à la fois, et une lecture finie
+        depuis moins de FULL_COLLECTION_REUSE_SECONDS est réutilisée si le bot n'a rien écrit depuis son début (une
+        étiquette posée, une carte vendue ou défaussée la rendrait fausse) ; puis oubliée, pour ne pas rester en
+        mémoire."""
+        if q:
+            return [row async for row in self.iter_collection(q, background)]
+        async with self._full_lock:
+            if (self._full and time.monotonic() - self._full[0] < FULL_COLLECTION_REUSE_SECONDS
+                    and self._full[1] == self.client.writes):
+                return list(self._full[2])
+            self._full = None
+            writes = self.client.writes
+            rows = [row async for row in self.iter_collection("", background)]
+            self._full = done = (time.monotonic(), writes, rows)
+        asyncio.get_running_loop().call_later(FULL_COLLECTION_REUSE_SECONDS, self._forget_full, done)
+        return list(rows)
+
+    def _forget_full(self, done: tuple[float, int, list[OwnedCard]]) -> None:
+        if self._full is done:
+            self._full = None
 
     async def load_tagged(self, tag_id: str, background: bool = True) -> list[OwnedCard]:
         """Mes exemplaires qui portent cette étiquette (/api/my-collection?tag_id=…), page après page : une requête

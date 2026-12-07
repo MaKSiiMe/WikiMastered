@@ -44,8 +44,13 @@ _EPOCH = datetime.min.replace(tzinfo=UTC)
 @dataclass
 class Cycle:
     started: datetime
-    groups: dict[str, list[OwnedCard]]
-    candidates: list[str]   # cartes dont au moins un exemplaire est libre
+    # Raretés possédées de chaque carte candidate (dont au moins un exemplaire est libre), seules utiles pendant le
+    # cycle : garder les exemplaires eux-mêmes (26 500 le 07/12, ≈ 70 Mio) les gardait en mémoire des heures durant.
+    rarities: dict[str, set[str]]
+
+    @property
+    def candidates(self) -> list[str]:
+        return list(self.rarities)
 
 
 def free_copies(copies: list[OwnedCard], excluded: set[str]) -> list[OwnedCard]:
@@ -128,7 +133,7 @@ class ValueScan(Worker):
         done = {cid for cid in candidates if owned_rarities(groups[cid]) <= frozen.get(cid, {}).keys()}
         todo = to_quote(views, await self.db.price_cache_state(), done, now, self._max_age,
                         timedelta(days=s.value_scan_unsold_days))
-        self._cycle = Cycle(now, groups, candidates)
+        self._cycle = Cycle(now, {cid: owned_rarities(groups[cid]) for cid in candidates})
         self._queue = todo[:s.value_scan_lookups] if s.value_scan_lookups > 0 else todo
         self._looked_up = self._frozen_now = self._streak = 0
         self._spacing = s.value_scan_lookup_seconds
@@ -177,7 +182,7 @@ class ValueScan(Worker):
 
     async def _maybe_freeze(self, card_id: str, quotes: dict[str, Quote]) -> bool:
         assert self._cycle is not None
-        values = frozen_value(quotes, owned_rarities(self._cycle.groups[card_id]),
+        values = frozen_value(quotes, self._cycle.rarities[card_id],
                               self.settings.value_scan_freeze_below)
         if values:
             await self.db.freeze_values(card_id, values)
@@ -191,8 +196,8 @@ class ValueScan(Worker):
         assert cycle is not None
         frozen = await self.db.frozen_values()
         priced = 0
-        for cid in cycle.candidates:
-            if owned_rarities(cycle.groups[cid]) <= frozen.get(cid, {}).keys():
+        for cid, rarities in cycle.rarities.items():
+            if rarities <= frozen.get(cid, {}).keys():
                 priced += 1
                 continue
             quotes = await self.ctx.prices.quotes(cid, max_age=self._max_age, fetch=False)

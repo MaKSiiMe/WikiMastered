@@ -310,6 +310,9 @@ class WikiMastersClient:
         cookie = self._initial_cookie()
         self._set_cookies(cookie)
         self.user_id = (settings.wm_user_id or user_id_from_cookie(cookie) or "").lower() or None
+        # Écritures envoyées (mutate, Supabase hors GET) : une lecture de la collection gardée en mémoire n'est
+        # réutilisée que si rien n'a été écrit depuis son début (WikiMastersAPI.load_collection).
+        self.writes = 0
         if not cookie:
             log.warning("Aucun cookie WikiMasters configuré (WM_COOKIE) : les routes privées échoueront.")
         if not self.user_id:
@@ -577,6 +580,8 @@ class WikiMastersClient:
         """Requête à l'API REST Supabase du site (tables `tags`, `user_card_tags`), comme son éditeur
         d'étiquettes [WP tags.js]. Nécessite SUPABASE_ANON_KEY et le jeton d'accès de la session.
         `background` : passe après toutes les autres requêtes (voir _acquire_background_slot)."""
+        if method.upper() != "GET":
+            self.writes += 1
         await self._maybe_refresh()
         session = self.auth_session()
         key = self.settings.supabase_anon_key
@@ -1014,6 +1019,7 @@ class WikiMastersClient:
         req = self.endpoints.build(name, **values)
         if not req.is_mutation:
             raise ValueError(f"{name} n'est pas une écriture")
+        self.writes += 1
         await self._session_ok.wait()
         await self._maybe_refresh()
         if not (self.settings.is_live(name) if live is None else live):
