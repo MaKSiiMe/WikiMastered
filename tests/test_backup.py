@@ -99,3 +99,106 @@ async def test_old_observed_sales_are_purged_except_shiny_and_rarely_sold_cards(
     assert left == {"often": 5, "rare": 5, "shiny": 10}
     await db.close()
 
+
+
+def test_a_failed_backup_leaves_nothing_behind(tmp_path, monkeypatch):
+    """22/11 et 02/12 : copie interrompue, .db.tmp, .db.tmp-journal et .db.gz.part restés dans le volume."""
+    source, target = tmp_path / "wikimastered.db", tmp_path / "backups"
+    make_db(source)
+
+    def broken(_src, out, _abort=None):
+        out.write_bytes(b"moitie d'archive")
+        raise OSError("disque plein")
+
+    monkeypatch.setattr(backup, "_compress", broken)
+    with pytest.raises(OSError, match="disque plein"):
+        backup.backup_sync(source, target, keep=7)
+    assert not list(target.iterdir())
+
+
+def test_a_backup_stops_and_cleans_up_when_asked(tmp_path):
+    import threading
+
+    source, target = tmp_path / "wikimastered.db", tmp_path / "backups"
+    make_db(source, rows=20000)
+    abort = threading.Event()
+    abort.set()
+    with pytest.raises(backup.Aborted):
+        backup.backup_sync(source, target, keep=7, abort=abort)
+    assert not list(target.iterdir())
+
+
+def test_leftovers_of_an_interrupted_backup_are_cleaned_but_archives_kept(tmp_path):
+    for name in ("wikimastered-2026-12-02-0430.db.tmp", "wikimastered-2026-12-02-0430.db.tmp-journal",
+                 "wikimastered-2026-11-22-0430.db.gz.part", "wikimastered-2026-12-01-0430.db.gz", "notes.txt"):
+        (tmp_path / name).write_bytes(b"x")
+    removed = backup.clean_leftovers(tmp_path)
+    assert {p.name for p in removed} == {"wikimastered-2026-12-02-0430.db.tmp",
+                                         "wikimastered-2026-12-02-0430.db.tmp-journal",
+                                         "wikimastered-2026-11-22-0430.db.gz.part"}
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["notes.txt", "wikimastered-2026-12-01-0430.db.gz"]
+    assert backup.clean_leftovers(tmp_path / "absent") == []
+
+
+@pytest.mark.asyncio
+async def test_startup_cleans_leftovers_warns_on_discord_and_backs_up_again(tmp_path):
+    folder = tmp_path / "sauvegardes"
+    folder.mkdir()
+    (folder / "wikimastered-2026-12-02-0430.db.tmp").write_bytes(b"x")
+    (folder / "wikimastered-2026-12-02-0430.db.tmp-journal").write_bytes(b"x")
+    client, notifier = make_client(tmp_path, lambda r: httpx.Response(404), backup_dir=folder, backup_keep_count=2)
+    ctx = await make_context(tmp_path, client, notifier)
+    assert await backup.recover_interrupted(ctx)
+    assert ("WARNING", "Sauvegarde interrompue") in notifier.sent
+    await backup.backup_now(ctx)
+    assert ("INFO", "Sauvegarde faite") in notifier.sent
+    assert [p.suffix for p in folder.iterdir()] == [".gz"]
+    assert not await backup.recover_interrupted(ctx)  # plus rien à effacer : pas de deuxième alerte
+    await ctx.db.close()
+
+
+@pytest.mark.asyncio
+async def test_a_failed_backup_is_reported_on_discord(tmp_path, monkeypatch):
+    client, notifier = make_client(tmp_path, lambda r: httpx.Response(404), backup_dir=tmp_path / "sauvegardes",
+                                   backup_keep_count=2)
+    ctx = await make_context(tmp_path, client, notifier)
+
+    def broken(*_args):
+        raise RuntimeError("copie abîmée (quick_check : page 12)")
+
+    monkeypatch.setattr(backup, "_copy", broken)
+    await backup.backup_now(ctx)  # jamais d'exception : le bot continue
+    assert ("WARNING", "Sauvegarde impossible") in notifier.sent
+    assert not list((tmp_path / "sauvegardes").iterdir())
+    await ctx.db.close()
+
+
+@pytest.mark.asyncio
+async def test_stopping_the_bot_during_a_backup_stops_the_copy_and_cleans_up(tmp_path, monkeypatch):
+    import asyncio
+    import threading
+
+    client, notifier = make_client(tmp_path, lambda r: httpx.Response(404), backup_dir=tmp_path / "sauvegardes",
+                                   backup_keep_count=2)
+    ctx = await make_context(tmp_path, client, notifier)
+    started, finished = threading.Event(), threading.Event()
+    real_copy = backup._copy
+
+    def slow_copy(source, target, abort=None):
+        real_copy(source, target)
+        started.set()
+        abort.wait(5)  # une longue copie, arrêtée par le bot
+        try:
+            backup._check(abort)
+        finally:
+            finished.set()
+
+    monkeypatch.setattr(backup, "_copy", slow_copy)
+    task = asyncio.create_task(backup.run_backup(ctx))
+    await asyncio.to_thread(started.wait, 5)
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    assert finished.is_set()  # le fil s'est arrêté avant que run_backup ne rende la main
+    assert not list((tmp_path / "sauvegardes").iterdir())
+    await ctx.db.close()
