@@ -179,3 +179,26 @@ async def test_server_errors_pause_the_scan_without_slowing_it(tmp_path):
     assert await worker.lookup() > 25  # toujours en pause : aucune requête, pas de ralentissement
     assert worker._spacing == 3
     await ctx.db.close()
+
+
+@pytest.mark.asyncio
+async def test_a_cycle_keeps_rarities_not_the_whole_collection(tmp_path):
+    """Le cycle de cotes dure des heures : il gardait les 26 500 exemplaires (≈ 70 Mio) jusqu'à sa fin."""
+    def handler(request):
+        if request.url.path == "/api/my-collection":
+            page = int(request.url.params["page"])
+            rows = [{"id": f"o{i}", "card_id": "c1" if i < 2 else "c2",
+                     "card": {"id": "c1" if i < 2 else "c2", "wikipedia_title": "t", "rarity": "C"},
+                     "snapshot_rarity": "R" if i == 1 else None} for i in range(3)]
+            return httpx.Response(200, json={"collection": rows if page == 0 else []})
+        return httpx.Response(200, json={})
+
+    client, notifier = make_client(tmp_path, handler)
+    ctx = await make_context(tmp_path, client, notifier)
+    worker = ValueScan(ctx)
+    await worker.setup()
+    await worker.start_cycle(datetime.now(UTC))
+    assert worker._cycle.rarities == {"c1": {"C", "R"}, "c2": {"C"}}
+    assert worker._cycle.candidates == ["c1", "c2"]
+    assert not hasattr(worker._cycle, "groups")
+    await ctx.db.close()

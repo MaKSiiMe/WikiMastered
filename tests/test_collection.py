@@ -913,3 +913,52 @@ async def test_wished_card_from_a_pack_leaves_the_wishlist_but_an_older_copy_doe
             assert changed["obtained"] == ["Ada Lovelace"] and unwished == ["in.(c-ada)"]
         owned.pop()
         await ctx.db.close()
+
+
+@pytest.mark.asyncio
+async def test_full_collection_read_is_shared_until_the_bot_writes(tmp_path, monkeypatch):
+    """07/12 : 26 500 exemplaires (≈ 70 Mio), relus en entier par six workers, parfois en même temps. Une lecture
+    sert à ceux qui la demandent dans les minutes qui suivent, sauf si le bot a écrit depuis (étiquette, vente)."""
+    import asyncio
+
+    from src.core import api as api_module
+
+    reads = []
+
+    def handler(request):
+        if request.url.path == "/api/my-collection":
+            reads.append(request.url.params.get("q", ""))
+            return httpx.Response(200, json={"collection": [copy("o1", "c1"), copy("o2", "c2")]})
+        return httpx.Response(200, json={})
+
+    client, _ = make_client(tmp_path, handler)
+    api = WikiMastersAPI(client)
+    first, second = await asyncio.gather(api.load_collection(), api.load_collection(background=True))
+    assert [r.id for r in first] == [r.id for r in second] == ["o1", "o2"]
+    assert reads == [""]  # deux workers en même temps : une seule lecture du site
+    first.clear()  # chaque appelant a sa propre liste
+    assert len(await api.load_collection()) == 2 and reads == [""]
+    await api.load_collection(q="janvier")  # une recherche n'est jamais réutilisée
+    assert reads == ["", "janvier"]
+    client.writes += 1  # une écriture du bot (étiquette, vente, défausse) : la lecture gardée est fausse
+    await api.load_collection()
+    assert reads == ["", "janvier", ""]
+    monkeypatch.setattr(api_module.time, "monotonic", lambda: 1e12)  # bien plus tard : relue
+    await api.load_collection()
+    assert reads == ["", "janvier", "", ""]
+
+
+def test_own_collection_rows_keep_only_what_the_bot_reads():
+    from src.core.models import CollectionPage
+
+    item = {"id": "o1", "card_id": "c1", "count": 1, "user_id": "u", "is_shiny": True, "starred": True,
+            "snapshot_rarity": "SR", "obtained_at": "2026-11-20T10:11:12.000Z",
+            "tags": [{"id": "t1", "name": "Vitrine", "color": "#f00", "user_id": "u", "created_at": "2026-11-01"}],
+            "card": {"id": "c1", "wikipedia_title": "Paris", "rarity": "C", "atk": 120, "def": 80, "q_score": 0.7,
+                     "lang": "fr", "pageviews": 12, "category": "Ville", "image_url": "https://x/a.gif"}}
+    row = CollectionPage(collection=[item]).own_rows()[0]
+    assert (row.id, row.catalog_id, row.title, row.rarity, row.is_shiny, row.starred) == \
+        ("o1", "c1", "Paris", "SR", True, True)
+    assert row.tags == ["Vitrine"] and row.tag_names == CollectionPage(collection=[item]).rows()[0].tag_names
+    assert row.card.pageviews == 12 and row.card.category == "Ville" and row.card.is_gif
+    assert not row.model_extra and not row.card.model_extra  # atk, def, q_score, lang, count : pas gardés
