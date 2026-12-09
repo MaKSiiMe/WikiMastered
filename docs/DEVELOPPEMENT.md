@@ -50,7 +50,6 @@ Les docstrings en tête des modules, en particulier `auction_sniper.py`, `invent
 - **Une écriture n'est jamais rejouée.** Si sa réponse est perdue, elle est marquée « incertaine » et le bot relit le résultat sur le site.
 - **Un worker ne fait pas tomber les autres** : il hérite de `Worker` (`src/workers/base.py`) et chaque tâche est relancée à part.
 - **Les requêtes passent par la file commune.** Ne réduis pas les écarts entre requêtes, et marque comme requêtes de fond (`background=True`) les lectures qui ne sont pas urgentes.
-- **La vérification humaine du site reste manuelle.** Le bot la détecte, prévient et attend. Il ne doit pas chercher à la contourner.
 
 ## Ajouter un réglage
 
