@@ -1,5 +1,8 @@
 # WikiMastered
 
+> [!IMPORTANT]
+> **Projet arrêté (décembre 2026).** Ce dépôt n'est plus maintenu et il est archivé : plus de correctifs ni de nouvelles versions.
+
 [![CI](https://github.com/MaKSiiMe/WikiMastered/actions/workflows/ci.yml/badge.svg)](https://github.com/MaKSiiMe/WikiMastered/actions/workflows/ci.yml)
 
 Bot pour [WikiMasters](https://www.wiki-masters.com) : il repère les cartes vendues sous leur prix, les achète pour les revendre, complète tes collections et vend tes doublons. Il tourne dans Docker, passe par l'API JSON du site, sans navigateur, et rend compte sur Discord.
